@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useRole } from '@/hooks/useRole'
-import { apiGet, apiPost, apiPut, apiPatch } from '@/hooks/useApi'
+import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from '@/hooks/useApi'
 import {
   Users, Plus, Edit2, UserX, UserCheck, X, Eye, EyeOff,
   Mail, Phone, Calendar, Shield, RefreshCw, Copy, Check,
@@ -419,8 +419,108 @@ function QuizModal({ user, onClose }) {
   )
 }
 
+// ─── Manage Locations Modal (owner only) ───────────────────────────────────────
+function LocationsModal({ user, onClose, onChanged }) {
+  const [studios, setStudios] = useState(null)
+  const [error, setError]     = useState('')
+  const [busyId, setBusyId]   = useState(null)
+
+  const load = useCallback(async () => {
+    try {
+      const d = await apiGet(`/api/users/${user.id}/locations`)
+      setStudios(d.studios || [])
+    } catch (e) { setError(e.message) }
+  }, [user.id])
+
+  useEffect(() => { load() }, [load])
+
+  const toggle = async (s) => {
+    setBusyId(s.id); setError('')
+    try {
+      if (s.is_member) {
+        await apiDelete(`/api/users/${user.id}/locations/${s.id}`)
+      } else {
+        await apiPost(`/api/users/${user.id}/locations`, { studio_id: s.id, role: s.role || 'tsa' })
+      }
+      await load(); onChanged?.()
+    } catch (e) { setError(e.message) }
+    finally { setBusyId(null) }
+  }
+
+  const changeRole = async (s, role) => {
+    setBusyId(s.id); setError('')
+    try {
+      await apiPost(`/api/users/${user.id}/locations`, { studio_id: s.id, role })
+      await load(); onChanged?.()
+    } catch (e) { setError(e.message) }
+    finally { setBusyId(null) }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl w-full max-w-md shadow-2xl border border-gray-200" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-5 py-4 border-b border-gray-200 bg-gray-800 rounded-t-xl">
+          <div className="flex items-center gap-2.5">
+            <Building2 size={18} className="text-orange-400" />
+            <h2 className="text-white font-bold">Locations — {user.name}</h2>
+          </div>
+          <button onClick={onClose} className="text-gray-300 hover:text-white"><X size={18} /></button>
+        </div>
+
+        <div className="px-5 py-4 space-y-3">
+          <p className="text-sm text-gray-600">
+            Choose which studios <strong>{user.name}</strong> can access, and their role at each. Turning a location off removes their access there — it doesn't delete their account.
+          </p>
+          {error && <div className="bg-red-50 border border-red-300 text-red-700 text-sm rounded-lg px-3 py-2">{error}</div>}
+
+          {studios === null ? (
+            <div className="py-8 flex justify-center">
+              <div className="w-6 h-6 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
+            </div>
+          ) : studios.length === 0 ? (
+            <div className="text-center py-8 text-gray-400 text-sm">You don't own any locations to manage.</div>
+          ) : (
+            <div className="space-y-2">
+              {studios.map(s => (
+                <div key={s.id} className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 ${s.is_member ? 'border-orange-200 bg-orange-50/50' : 'border-gray-200 bg-gray-50'}`}>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-gray-900 truncate">{s.name}</p>
+                    <p className="text-[11px] text-gray-400">{s.code}</p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    {s.is_member && (
+                      <select
+                        value={s.role || 'tsa'}
+                        disabled={busyId === s.id}
+                        onChange={e => changeRole(s, e.target.value)}
+                        className="bg-white border border-gray-300 rounded-lg px-2 py-1 text-xs text-gray-700 focus:outline-none focus:border-orange-500 disabled:opacity-50">
+                        {ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+                      </select>
+                    )}
+                    <button
+                      onClick={() => toggle(s)}
+                      disabled={busyId === s.id}
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors disabled:opacity-50 ${s.is_member ? 'bg-orange-500' : 'bg-gray-300'}`}
+                      role="switch" aria-checked={s.is_member} aria-label={`${s.is_member ? 'Remove from' : 'Add to'} ${s.name}`}>
+                      <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${s.is_member ? 'translate-x-6' : 'translate-x-1'}`} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end px-5 py-4 border-t border-gray-200">
+          <button onClick={onClose} className="px-5 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-semibold rounded-lg transition-colors">Done</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ─── User Card ─────────────────────────────────────────────────────────────────
-function UserCard({ user, currentUserId, currentRole, onEdit, onToggleActive, onResetPassword, onViewQuiz, trainingCompleted, trainingTotal }) {
+function UserCard({ user, currentUserId, currentRole, onEdit, onToggleActive, onResetPassword, onViewQuiz, onManageLocations, trainingCompleted, trainingTotal }) {
   const [confirm, setConfirm] = useState(false)
   const isSelf = user.id === currentUserId
   // Managers can only manage TSA accounts; owners can manage anyone. (Backend enforces this too.)
@@ -509,6 +609,12 @@ function UserCard({ user, currentUserId, currentRole, onEdit, onToggleActive, on
               <RefreshCw size={11} /> Reset PW
             </button>
           )}
+          {currentRole === 'owner' && (
+            <button onClick={() => onManageLocations(user)}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-gray-50 border border-gray-200 hover:border-teal-300 hover:text-teal-600 text-gray-600 rounded-lg transition-colors">
+              <Building2 size={11} /> Locations
+            </button>
+          )}
           {canDeactivate && !confirm && (
             <button onClick={() => setConfirm(true)}
               className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border rounded-lg transition-colors ${
@@ -544,6 +650,7 @@ export default function UsersPage() {
   const [editUser, setEditUser]             = useState(null)
   const [resetUser, setResetUser]           = useState(null)
   const [quizUser, setQuizUser]             = useState(null)
+  const [locationsUser, setLocationsUser]   = useState(null)
   const [filter, setFilter]                 = useState('active')
   const [trainingStats, setTrainingStats]   = useState({ totalResources: 0, countsByUser: {} })
 
@@ -638,6 +745,7 @@ export default function UsersPage() {
                   onToggleActive={handleToggleActive}
                   onResetPassword={setResetUser}
                   onViewQuiz={setQuizUser}
+                  onManageLocations={setLocationsUser}
                   trainingCompleted={trainingStats.countsByUser[u.id] || 0}
                   trainingTotal={trainingStats.totalResources}
                 />
@@ -661,6 +769,9 @@ export default function UsersPage() {
       )}
       {resetUser && (
         <ResetPasswordModal user={resetUser} onClose={() => setResetUser(null)} />
+      )}
+      {locationsUser && (
+        <LocationsModal user={locationsUser} onChanged={load} onClose={() => setLocationsUser(null)} />
       )}
     </div>
   )

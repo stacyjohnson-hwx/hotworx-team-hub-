@@ -427,6 +427,96 @@ router.post('/:id/set-password', authenticate, requireStudio, requireRole('owner
   }
 })
 
+// ─── Location (studio) management ────────────────────────────────────────────
+// Owner-only: control which studios a team member can access, and their role at
+// each. An owner can only grant/revoke access to studios they themselves own, so
+// nobody can hand out access to a studio they don't control.
+
+// Studio IDs where the actor is an owner (the locations they may manage).
+async function actorOwnerStudioIds(supabase, userId) {
+  const { data, error } = await supabase
+    .from('user_studios').select('studio_id').eq('user_id', userId).eq('role', 'owner')
+  if (error) throw new Error(error.message)
+  return (data || []).map(r => r.studio_id)
+}
+
+// GET /api/users/:id/locations — the owner's studios + this member's access at each
+router.get('/:id/locations', authenticate, requireStudio, requireRole('owner'), async (req, res) => {
+  try {
+    const supabase = adminClient()
+    const ownerIds = await actorOwnerStudioIds(supabase, req.user.id)
+    if (!ownerIds.length) return res.json({ studios: [] })
+
+    const [{ data: studios, error: sErr }, { data: targetRows, error: tErr }] = await Promise.all([
+      supabase.from('studios').select('id, code, name').in('id', ownerIds),
+      supabase.from('user_studios').select('studio_id, role').eq('user_id', req.params.id),
+    ])
+    if (sErr) return res.status(500).json({ error: sErr.message })
+    if (tErr) return res.status(500).json({ error: tErr.message })
+
+    const roleByStudio = Object.fromEntries((targetRows || []).map(r => [r.studio_id, r.role]))
+    const list = (studios || [])
+      .map(s => ({
+        id: s.id, code: s.code, name: s.name,
+        is_member: Object.prototype.hasOwnProperty.call(roleByStudio, s.id),
+        role: roleByStudio[s.id] || null,
+      }))
+      .sort((a, b) => a.code.localeCompare(b.code))
+    res.json({ studios: list })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// POST /api/users/:id/locations — grant access to a studio (or change role there)
+router.post('/:id/locations', authenticate, requireStudio, requireRole('owner'), async (req, res) => {
+  const { id } = req.params
+  const { studio_id, role = 'tsa' } = req.body
+  if (!studio_id) return res.status(400).json({ error: 'studio_id is required' })
+  if (!['owner', 'manager', 'tsa'].includes(role)) return res.status(400).json({ error: 'Invalid role' })
+  try {
+    const supabase = adminClient()
+    const ownerIds = await actorOwnerStudioIds(supabase, req.user.id)
+    if (!ownerIds.includes(studio_id)) {
+      return res.status(403).json({ error: 'You can only manage locations you own' })
+    }
+    const { error } = await supabase.from('user_studios')
+      .upsert({ user_id: id, studio_id, role }, { onConflict: 'user_id,studio_id' })
+    if (error) return res.status(400).json({ error: error.message })
+    res.json({ ok: true })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// DELETE /api/users/:id/locations/:studioId — revoke access to a studio
+router.delete('/:id/locations/:studioId', authenticate, requireStudio, requireRole('owner'), async (req, res) => {
+  const { id, studioId } = req.params
+  try {
+    const supabase = adminClient()
+    const ownerIds = await actorOwnerStudioIds(supabase, req.user.id)
+    if (!ownerIds.includes(studioId)) {
+      return res.status(403).json({ error: 'You can only manage locations you own' })
+    }
+    if (id === req.user.id) {
+      return res.status(400).json({ error: 'You cannot remove your own access to a location.' })
+    }
+    // Never orphan a member — they must keep at least one location.
+    const { data: all, error: allErr } = await supabase
+      .from('user_studios').select('studio_id').eq('user_id', id)
+    if (allErr) return res.status(500).json({ error: allErr.message })
+    if ((all || []).length <= 1) {
+      return res.status(400).json({ error: 'This is the member’s only location. Deactivate the account instead of removing their last location.' })
+    }
+    const { error } = await supabase.from('user_studios')
+      .delete().eq('user_id', id).eq('studio_id', studioId)
+    if (error) return res.status(400).json({ error: error.message })
+    res.json({ ok: true })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
 // POST /api/users/me/change-password
 // Authenticated user changes their own password.
 router.post('/me/change-password', authenticate, async (req, res) => {
