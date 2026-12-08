@@ -245,19 +245,50 @@ router.get('/promotions', authenticate, requireStudio, async (req, res) => {
 })
 
 router.post('/promotions', authenticate, requireStudio, requireRole('owner', 'manager'), async (req, res) => {
-  const { title, description, promo_type, discount_value, discount_unit, start_date, end_date, ongoing, active, notes, month, year } = req.body
+  const { title, description, promo_type, discount_value, discount_unit, start_date, end_date, ongoing, active, notes, month, year, studio_ids } = req.body
   if (!title || !month || !year) return res.status(400).json({ error: 'title, month, and year are required' })
   try {
-    const { data, error } = await supabase().from('promotions').insert([{
+    const sb = supabase()
+
+    // Target studios: the current one, plus any extra the caller selected
+    // (e.g. "add at both locations"). Always include the active studio.
+    let targets = [req.studio.id]
+    if (Array.isArray(studio_ids) && studio_ids.length) {
+      const extras = studio_ids.filter(id => id && id !== req.studio.id)
+      if (extras.length) {
+        // The caller may only add a promo to studios where they're an owner/manager.
+        const { data: memberships, error: mErr } = await sb
+          .from('user_studios')
+          .select('studio_id, role')
+          .eq('user_id', req.user.id)
+          .in('studio_id', extras)
+        if (mErr) throw mErr
+        const allowed = new Set(
+          (memberships || [])
+            .filter(m => m.role === 'owner' || m.role === 'manager')
+            .map(m => m.studio_id)
+        )
+        const denied = extras.filter(id => !allowed.has(id))
+        if (denied.length)
+          return res.status(403).json({ error: 'You can only add this promotion to locations you manage.' })
+        targets = [...new Set([req.studio.id, ...extras])]
+      }
+    }
+
+    const base = {
       title, description, promo_type: promo_type || 'discount',
       discount_value: discount_value || null, discount_unit: discount_unit || '%',
       start_date: start_date || null, end_date: end_date || null,
       ongoing: ongoing ?? false, active: active ?? true,
       notes, month: parseInt(month), year: parseInt(year), created_by: req.user.id,
-      studio_id: req.studio.id,
-    }]).select().single()
+    }
+    const rows = targets.map(studio_id => ({ ...base, studio_id }))
+
+    const { data, error } = await sb.from('promotions').insert(rows).select()
     if (error) throw error
-    res.status(201).json(data)
+    // Return the row for the active studio so the current view updates in place.
+    const current = data.find(r => r.studio_id === req.studio.id) || data[0]
+    res.status(201).json({ ...current, studios_created: data.length })
   } catch (err) {
     console.error('POST /promotions', err)
     res.status(500).json({ error: err.message })

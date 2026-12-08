@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { useRole } from '@/hooks/useRole'
 import { apiGet, apiPost, apiPut, apiDelete } from '@/hooks/useApi'
 import { useMonth } from '@/contexts/MonthContext'
+import { useStudio } from '@/contexts/StudioContext'
 import {
   Plus, X, Edit2, Trash2, Calendar, Tag, Repeat,
   Gift, MapPin, Clock, ChevronDown, ChevronUp,
@@ -940,6 +941,17 @@ function PromoForm({ promo, month, year, onSave, onClose }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
+  // Locations the user can post to (owner/manager). Offer "also add at the other
+  // location(s)" only when creating a new promo and they manage more than one.
+  const { studios, currentStudio } = useStudio()
+  const manageableStudios = (studios || []).filter(s => s.userRole === 'owner' || s.userRole === 'manager')
+  const otherStudios = manageableStudios.filter(s => s.id !== currentStudio?.id)
+  const showLocations = !promo && otherStudios.length > 0
+  // studio ids (besides the current one) to also create the promo at
+  const [extraStudioIds, setExtraStudioIds] = useState([])
+  const toggleStudio = (id) =>
+    setExtraStudioIds(ids => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
+
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
 
   async function handleSubmit(e) {
@@ -949,6 +961,8 @@ function PromoForm({ promo, month, year, onSave, onClose }) {
     setError('')
     try {
       const payload = { ...form, month, year }
+      if (showLocations && extraStudioIds.length)
+        payload.studio_ids = [currentStudio.id, ...extraStudioIds]
       const result = promo
         ? await apiPut(`/api/events/promotions/${promo.id}`, payload)
         : await apiPost('/api/events/promotions', payload)
@@ -1023,6 +1037,26 @@ function PromoForm({ promo, month, year, onSave, onClose }) {
             <span className="text-sm font-medium text-gray-800">Active</span>
           </label>
         </div>
+
+        {showLocations && (
+          <div className="pt-1 border-t border-gray-100">
+            <div className="flex items-center gap-1.5 text-sm font-medium text-gray-800 mt-3 mb-2">
+              <MapPin className="w-4 h-4 text-orange-500" /> Locations
+            </div>
+            <label className="flex items-center gap-2.5 py-1 text-sm text-gray-600 cursor-not-allowed">
+              <input type="checkbox" checked disabled className="w-4 h-4 rounded accent-orange-500 opacity-70" />
+              <span>{currentStudio?.name} <span className="text-gray-400">(current)</span></span>
+            </label>
+            {otherStudios.map(s => (
+              <label key={s.id} className="flex items-center gap-2.5 py-1 text-sm text-gray-800 cursor-pointer">
+                <input type="checkbox" checked={extraStudioIds.includes(s.id)} onChange={() => toggleStudio(s.id)}
+                  className="w-4 h-4 rounded accent-orange-500" />
+                <span>Also add at {s.name}</span>
+              </label>
+            ))}
+            <p className="text-xs text-gray-500 mt-1">A separate copy is created at each selected location.</p>
+          </div>
+        )}
 
         <div className="flex gap-3 pt-2">
           <button type="button" onClick={onClose} className="flex-1 py-2 rounded-lg border border-gray-300 text-sm text-gray-700 font-medium hover:bg-gray-50 transition-colors">
