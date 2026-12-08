@@ -184,7 +184,7 @@ export default function TimeOffPage() {
       )}
 
       {showForm && (
-        <TimeOffForm onSubmitted={onSubmitted} onClose={() => setShowForm(false)} />
+        <TimeOffForm isOwnerOrManager={isOwnerOrManager} onSubmitted={onSubmitted} onClose={() => setShowForm(false)} />
       )}
     </div>
   )
@@ -296,12 +296,21 @@ function RequestCard({ req, isOwn, showActions, showName, onReview, onDelete }) 
 
 // ─── Submit form ──────────────────────────────────────────────────────────────
 
-function TimeOffForm({ onSubmitted, onClose }) {
+function TimeOffForm({ isOwnerOrManager, onSubmitted, onClose }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
-  const [form, setForm] = useState({ start_date: '', end_date: '', reason: '' })
+  const [form, setForm] = useState({ start_date: '', end_date: '', reason: '', requested_by: '' })
+  const [members, setMembers] = useState([])
+
+  // Owner/manager can log time off on behalf of a team member.
+  useEffect(() => {
+    if (!isOwnerOrManager) return
+    apiGet('/api/users').then(list => setMembers(list.filter(u => u.is_active !== false))).catch(() => {})
+  }, [isOwnerOrManager])
 
   function set(k, v) { setForm(p => ({ ...p, [k]: v })) }
+
+  const onBehalf = isOwnerOrManager && !!form.requested_by
 
   async function submit(e) {
     e.preventDefault()
@@ -310,7 +319,9 @@ function TimeOffForm({ onSubmitted, onClose }) {
     setSaving(true)
     setError(null)
     try {
-      const saved = await apiPost('/api/timeoff', form)
+      const payload = { start_date: form.start_date, end_date: form.end_date, reason: form.reason }
+      if (onBehalf) payload.requested_by = form.requested_by
+      const saved = await apiPost('/api/timeoff', payload)
       onSubmitted(saved)
     } catch (e) {
       setError(e.message)
@@ -322,11 +333,26 @@ function TimeOffForm({ onSubmitted, onClose }) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm">
         <div className="flex items-center justify-between p-5 border-b border-gray-100">
-          <h2 className="text-base font-semibold text-gray-900">Request Time Off</h2>
+          <h2 className="text-base font-semibold text-gray-900">
+            {onBehalf ? 'Log Time Off' : 'Request Time Off'}
+          </h2>
           <button onClick={onClose}><X className="w-5 h-5 text-gray-400 hover:text-gray-600" /></button>
         </div>
         <form onSubmit={submit} className="p-5 space-y-4">
           {error && <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg p-3">{error}</div>}
+          {isOwnerOrManager && (
+            <div>
+              <label className="block text-xs font-medium text-gray-700 mb-1">Team member</label>
+              <select value={form.requested_by} onChange={e => set('requested_by', e.target.value)}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-600/40 focus:border-red-600 bg-white">
+                <option value="">Myself</option>
+                {members.map(m => (
+                  <option key={m.id} value={m.id}>{m.name}</option>
+                ))}
+              </select>
+              {onBehalf && <p className="text-xs text-gray-400 mt-1">Logged on their behalf — saved as approved.</p>}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-gray-700 mb-1">From *</label>
@@ -352,7 +378,7 @@ function TimeOffForm({ onSubmitted, onClose }) {
             </button>
             <button type="submit" disabled={saving}
               className="flex-1 bg-red-600 text-white text-sm font-medium py-2 rounded-lg hover:bg-red-600-hover transition-colors disabled:opacity-60">
-              {saving ? 'Submitting…' : 'Submit Request'}
+              {saving ? 'Saving…' : (onBehalf ? 'Log Time Off' : 'Submit Request')}
             </button>
           </div>
         </form>

@@ -41,20 +41,45 @@ router.get('/', async (req, res) => {
   res.json(withNames)
 })
 
-// POST /api/timeoff — TSA submits a request
+// POST /api/timeoff — a team member submits their own request, OR an
+// owner/manager logs time off on behalf of a team member (pre-approved).
 router.post('/', async (req, res) => {
-  const { start_date, end_date, reason } = req.body
+  const { start_date, end_date, reason, requested_by } = req.body
   if (!start_date || !end_date) return res.status(400).json({ error: 'start_date and end_date are required' })
+
+  const row = {
+    requested_by: req.user.id,
+    start_date,
+    end_date,
+    reason: reason || null,
+    studio_id: req.studio.id,
+  }
+
+  // On-behalf: owner/manager entering time off for someone else.
+  const onBehalf = requested_by && requested_by !== req.user.id
+  if (onBehalf) {
+    if (req.role !== 'owner' && req.role !== 'manager')
+      return res.status(403).json({ error: 'Only an owner or manager can log time off for someone else' })
+
+    const { data: member, error: mErr } = await db()
+      .from('user_studios')
+      .select('user_id')
+      .eq('user_id', requested_by)
+      .eq('studio_id', req.studio.id)
+      .maybeSingle()
+    if (mErr) return res.status(500).json({ error: mErr.message })
+    if (!member) return res.status(404).json({ error: 'User is not a member of this studio' })
+
+    // Time off a manager enters directly is already decided — pre-approve it.
+    row.requested_by = requested_by
+    row.status = 'approved'
+    row.reviewed_by = req.user.id
+    row.reviewed_at = new Date().toISOString()
+  }
 
   const { data, error } = await db()
     .from('time_off_requests')
-    .insert({
-      requested_by: req.user.id,
-      start_date,
-      end_date,
-      reason: reason || null,
-      studio_id: req.studio.id
-    })
+    .insert(row)
     .select()
     .single()
 

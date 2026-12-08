@@ -66,6 +66,58 @@ router.put('/me', async (req, res) => {
   res.json({ success: true })
 })
 
+// Confirm a user belongs to the current studio (for on-behalf editing).
+async function isStudioMember(userId, studioId) {
+  const { data } = await db()
+    .from('user_studios')
+    .select('user_id')
+    .eq('user_id', userId)
+    .eq('studio_id', studioId)
+    .maybeSingle()
+  return !!data
+}
+
+// ─── GET /api/availability/user/:userId — one member's week (owner/manager) ───
+router.get('/user/:userId', requireRole('owner', 'manager'), async (req, res) => {
+  const { userId } = req.params
+  if (!(await isStudioMember(userId, req.studio.id)))
+    return res.status(404).json({ error: 'User is not a member of this studio' })
+
+  const { data, error } = await db()
+    .from('availability')
+    .select('*')
+    .eq('user_id', userId)
+    .eq('studio_id', req.studio.id)
+
+  if (error) return res.status(500).json({ error: error.message })
+
+  const map = {}
+  for (const row of data) map[row.day_of_week] = row
+  res.json(DAYS.map(d => map[d] || defaultDay(d)))
+})
+
+// ─── PUT /api/availability/user/:userId — edit a member's week (owner/manager) ─
+router.put('/user/:userId', requireRole('owner', 'manager'), async (req, res) => {
+  const { userId } = req.params
+  const { days } = req.body
+  if (!Array.isArray(days)) return res.status(400).json({ error: 'days array required' })
+  if (!(await isStudioMember(userId, req.studio.id)))
+    return res.status(404).json({ error: 'User is not a member of this studio' })
+
+  const rows = days
+    .filter(d => DAYS.includes(d.day_of_week))
+    .map(d => toRow(d, userId, req.studio.id))
+
+  if (!rows.length) return res.status(400).json({ error: 'no valid days provided' })
+
+  const { error } = await db()
+    .from('availability')
+    .upsert(rows, { onConflict: 'user_id,studio_id,day_of_week' })
+
+  if (error) return res.status(500).json({ error: error.message })
+  res.json({ success: true })
+})
+
 // ─── GET /api/availability — everyone's availability (owner/manager) ──────────
 // Returns one entry per team member with their 7-day grid + display name.
 router.get('/', requireRole('owner', 'manager'), async (req, res) => {
